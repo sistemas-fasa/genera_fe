@@ -41,6 +41,13 @@ class WSConstComp(WSCDC):
         wsfev1.cert_homo = self.cert_homo
         wsfev1.privatekey_homo = self.privatekey_homo
         wsfev1.Cuit = self.Cuit
+        # El CUIT propio (empresa) nunca puede ser el de homologacion en
+        # produccion. El cuit_emisor del comprobante (proveedor/cliente) no se
+        # valida: puede ser cualquier CUIT.
+        from controladores.FE import _cuit_para_afip
+
+        wsfev1.Cuit = _cuit_para_afip(wsfev1.Cuit)
+        self.Cuit = wsfev1.Cuit
 
         ta = wsfev1.Autenticar(service='wscdc')
         self.SetTicketAcceso(ta_string=ta)

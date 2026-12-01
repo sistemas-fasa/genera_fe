@@ -469,6 +469,7 @@ def enviar_email_en_hilo(email_id):
         smtp_password = os.getenv("SMTP_PASSWORD")
         smtp_from = os.getenv("SMTP_FROM")
         smtp_use_tls = os.getenv("SMTP_USE_TLS", "1") == "1"
+        password_fuente = ".env" if smtp_password else "sin clave configurada"
 
         try:
             # Seleccionar la empresa asociada al email pendiente (empresa_id)
@@ -499,6 +500,20 @@ def enviar_email_en_hilo(email_id):
                         smtp_from = empresa.usuario_correo
                 if empresa.pass_correo:
                     smtp_password = empresa.pass_correo
+                    password_fuente = "tabla empresas (codigo={})".format(
+                        empresa.codigo
+                    )
+                elif empresa.usuario_correo:
+                    # Usuario de la empresa con clave del .env (otro buzón):
+                    # el login va a fallar con 535. Avisar en vez de
+                    # descubrirlo por el error del servidor.
+                    logging.warning(
+                        "Empresa %s tiene usuario_correo '%s' pero pass_correo "
+                        "vacío: se usa la clave del .env (corresponde a otro "
+                        "buzón y el login será rechazado)",
+                        empresa.codigo,
+                        empresa.usuario_correo,
+                    )
         except Exception:
             logging.exception(
                 "⚠️ No se pudo leer configuración de Empresa para SMTP, usando .env si está disponible"
@@ -700,7 +715,17 @@ def enviar_email_en_hilo(email_id):
                         logging.info(f"✓ Login SMTP exitoso como {smtp_user}")
                     except Exception:
                         logging.exception(
-                            f"❌ Falló login SMTP - Usuario: '{smtp_user}' - Verifica las credenciales en la tabla 'empresas' (codigo={getattr(empresa, 'codigo', 'N/A')})"
+                            "❌ Falló login SMTP en %s:%s - Usuario: '%s' "
+                            "(clave de %s) - El servidor rechazó el PAR "
+                            "usuario/clave: verificar que ambos sean del MISMO "
+                            "buzón en la tabla 'empresas' (codigo=%s). Probar "
+                            "ese par en el webmail: si ahí tampoco entra, la "
+                            "clave no es de ese buzón.",
+                            smtp_host,
+                            smtp_port or "default",
+                            smtp_user,
+                            password_fuente,
+                            getattr(empresa, "codigo", "N/A"),
                         )
                         raise
 

@@ -14,10 +14,16 @@ def _afip_timeout():
 
 class WsFECred(WSFECred):
 
-    # def __init__(self):
-    #     WSFECred.__init__(self)
-    #     if LeerIni(clave='homo') != 'S':
-    #         self.WSDL = LeerIni(clave='url_prod', key='WSFEv1')
+    # pyafipws trae WSDL default de homologacion
+    # (https://fwshomo.afip.gov.ar/wsfecred/FECredService?wsdl). En produccion
+    # hay que apuntar al WSDL productivo; si no, con homo=N igual se le pega
+    # a homologacion.
+    WSDL_PROD_FECRED = "https://serviciosjava.afip.gob.ar/wsfecred/FECredService?wsdl"
+
+    def __init__(self):
+        WSFECred.__init__(self)
+        if LeerIni(clave='homo') != 'S':
+            self.WSDL = self.WSDL_PROD_FECRED
 
     #crea ticket de acceso verificando que ya no tenga abierto uno
     Cuit = ''
@@ -58,6 +64,17 @@ class WsFECred(WSFECred):
             expiracion = wsaa.ObtenerTagXml("expirationTime")
             solicitar = wsaa.Expirado(expiracion) #si el ticket esta vencido se solicita uno nuevo
             logging.info("Fecha expiracion de ticket acceso {}".format(expiracion))
+            # No reutilizar ticket de otro entorno (homo/prod).
+            from controladores.FE import _ta_es_homologacion
+
+            if not solicitar and _ta_es_homologacion(ta) != (
+                LeerIni(clave='homo') == 'S'
+            ):
+                logging.warning(
+                    "Ticket de acceso wsfecred en disco de otro entorno; "
+                    "se solicita uno nuevo"
+                )
+                solicitar = True
 
         if solicitar:
             #Generar un Ticket de Requerimiento de Acceso(TRA)
@@ -88,10 +105,9 @@ class WsFECred(WSFECred):
         return ta
 
     def ConsultarMontoObligado(self, cuit_consultada, cuit_emisor):
-        if isinstance(cuit_emisor, bytes):
-            self.Cuit = cuit_emisor.decode()
-        else:
-            self.Cuit = cuit_emisor
+        from controladores.FE import _cuit_para_afip
+
+        self.Cuit = _cuit_para_afip(cuit_emisor)
         cuit_consultada = cuit_consultada.replace('-', '')
         if LeerIni(clave='homo') == 'S':
             self.Conectar("")

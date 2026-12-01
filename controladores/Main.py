@@ -785,7 +785,13 @@ class MainController(ControladorBase):
         ok = True
         cbterel = None
         wsfev1 = FEv1()
-        wsfev1.cuit_emisor = d.empresa.cuit.encode("ascii")
+        wsfev1.cuit_emisor = _normalizar_texto_config(d.empresa.cuit)
+        # Fail-fast: el CUIT emisor sale de fe.empresas.cuit. Si en
+        # produccion (homo=N) llega el CUIT de homologacion, frenar aca con
+        # mensaje claro en vez de un SoapFault críptico de ARCA.
+        from controladores.FE import _cuit_para_afip
+
+        _cuit_para_afip(wsfev1.cuit_emisor)
         self.cuit = wsfev1.cuit_emisor
         if LeerIni(clave="homo") == "N":  # produccion
             # wsfev1.cert_prod = d.empresa.crt.strip().encode('ascii')
@@ -1430,7 +1436,7 @@ class MainController(ControladorBase):
                 padron.cert_prod = cuit.empresa.crt
                 padron.privatekey_prod = cuit.empresa.key
                 padron.empresa = cuit.empresa.codigo
-                padron.cuit_emisor = cuit.empresa.cuit.encode("ascii")
+                padron.cuit_emisor = _normalizar_texto_config(cuit.empresa.cuit)
                 try:
                     ok = padron.ConsultarPersona(
                         cuit=str(cuit.cuit_consultado).replace("-", "")
@@ -1461,7 +1467,7 @@ class MainController(ControladorBase):
                         wsfecred.cert_prod = cuit.empresa.crt
                         wsfecred.privatekey_prod = cuit.empresa.key
                         wsfecred.empresa = cuit.empresa.codigo
-                        wsfecred.cuit_emisor = cuit.empresa.cuit.encode("ascii")
+                        wsfecred.cuit_emisor = _normalizar_texto_config(cuit.empresa.cuit)
                         obligado, minimo = wsfecred.ConsultarMontoObligado(
                             str(cuit.cuit_consultado).replace("-", ""),
                             cuit.empresa.cuit,

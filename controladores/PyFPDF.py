@@ -111,7 +111,11 @@ class PyFPDF(FPDF):
 class PlantillaComprobante(Template):
     def set(self, name, value):
         # Cada diseño define solo los campos que imprime.
-        if name in self:
+        # OJO: no usar "name in self": el Template de fpdf 1.7.2 no define
+        # __contains__ y el fallback por __getitem__ nunca lanza IndexError,
+        # asi que el "in" gira en bucle infinito (fpdf2 si lo define y por
+        # eso en produccion no se nota).
+        if isinstance(name, str) and name.lower() in self.keys:
             super().set(name, value)
 
 
@@ -227,6 +231,16 @@ class PyFPDFPlantilla(FPDF):
         **kwargs,
     ):
         "Agrego un campo a la plantilla"
+        # Las plantillas CSV usan I/D (izquierda/derecha en espanol) pero
+        # fpdf2 solo acepta L/C/R/J (enums.Align) y levanta
+        # ValueError: I is not a valid Align en GenerarPDF/render.
+        # Normalizar aca mantiene compatibilidad con fpdf 1.7.2 y fpdf2.
+        if isinstance(align, str):
+            align = {"I": "L", "D": "R"}.get(align.strip().upper(), align)
+            if not align or str(align).upper() not in ("L", "C", "R", "J"):
+                align = "L"
+        else:
+            align = "L"
         # convierto colores de string (en hexadecimal)
         if isinstance(foreground, str):
             foreground = int(foreground, 16)

@@ -1,5 +1,6 @@
 import os
 import time
+import datetime
 import logging
 from ftplib import FTP
 from os.path import join
@@ -19,6 +20,77 @@ from modelos.CbteRelacionado import CbteRel
 from modelos.Encabezado import Encabezado
 from modelos.ImpresionComprobantes import Cabfact, Detfact
 from modelos.ParametrosSistema import ParamSist
+
+
+# Tira promocional "Sorteo Mes Aniversario" al pie de todas las páginas
+# (opción A 190x63 en la franja y158.7-222). El elemento se agrega por
+# código solo cuando la promo aplica; la plantilla CSV no se toca y
+# las filas de ítems 20-35 quedan vacías (19 por hoja durante la promo).
+BANNER_SORTEO_ARCHIVO = "sorteo_2026.png"
+EMPRESA_SORTEO_CODIGO = 1
+PROMO_SORTEO_DESDE_DEFAULT = "20261201"
+PROMO_SORTEO_HASTA_DEFAULT = "20261224"
+# Franja y158.7-222 en todas las páginas. Las filas de ítems 20-35 quedan
+# vacías (se baja a 19 por hoja) y el banner las tapa: prioridad 4 >
+# líneas de grilla (3) e imágenes (2).
+BANNER_SORTEO_COORDS = (10, 158.7, 200, 222)
+BANNER_SORTEO_PRIORIDAD = 4
+LINEAS_POR_HOJA_NORMAL = 35
+LINEAS_POR_HOJA_PROMO = 19
+
+
+def _parse_fecha_promo(valor, default):
+    texto = str(valor or default or "").strip()
+    try:
+        return datetime.datetime.strptime(texto, "%Y%m%d").date()
+    except (ValueError, TypeError):
+        return datetime.datetime.strptime(default, "%Y%m%d").date()
+
+
+def _promo_sorteo_aplica(empresa_codigo, fechacbte, desde=None, hasta=None):
+    """True si la factura lleva el anexo del sorteo.
+
+    Solo fe.empresas.id = 1 y solo comprobantes emitidos dentro del rango
+    (por defecto 01/12/2026 a 24/12/2026, configurable por parámetros
+    PROMO_SORTEO_DESDE / PROMO_SORTEO_HASTA con formato AAAAMMDD).
+    """
+    try:
+        codigo = int(empresa_codigo)
+    except (TypeError, ValueError):
+        return False
+    if codigo != EMPRESA_SORTEO_CODIGO:
+        return False
+    if isinstance(fechacbte, datetime.datetime):
+        fecha = fechacbte.date()
+    elif isinstance(fechacbte, datetime.date):
+        fecha = fechacbte
+    else:
+        try:
+            fecha = datetime.datetime.strptime(
+                str(fechacbte).strip()[:10], "%Y-%m-%d"
+            ).date()
+        except (ValueError, TypeError):
+            return False
+    return _parse_fecha_promo(desde, PROMO_SORTEO_DESDE_DEFAULT) <= (
+        fecha
+    ) <= _parse_fecha_promo(hasta, PROMO_SORTEO_HASTA_DEFAULT)
+
+
+def _ruta_banner_sorteo():
+    """Ruta del PNG del sorteo (junto al exe o en iniciosistema)."""
+    for candidato in (
+        os.path.abspath(join("plantillas", BANNER_SORTEO_ARCHIVO)),
+        os.path.abspath(
+            join(
+                LeerIni("iniciosistema") or "",
+                "plantillas",
+                BANNER_SORTEO_ARCHIVO,
+            )
+        ),
+    ):
+        if candidato and os.path.isfile(candidato):
+            return candidato
+    return ""
 
 
 class ImpresionComprobantesController(QThread):
@@ -43,6 +115,7 @@ class ImpresionComprobantesController(QThread):
     idmovi = 0
     _detalle_paginas = None
     _hojas_detalle = 1
+    _lineas_por_hoja = LINEAS_POR_HOJA_NORMAL
 
     taskFinished = QtCore.pyqtSignal()
     notifyProgress = QtCore.pyqtSignal(int)
@@ -133,6 +206,19 @@ class ImpresionComprobantesController(QThread):
                 impre.CargarFormato(plantilla)
             else:
                 impre.CargarFormato("plantillas/factura.csv")
+            # Tira del sorteo al pie (opción A 190x63): el elemento se agrega
+            # solo cuando la promo aplica; el resto de las facturas no cambia.
+            banner_promo = self._banner_promo_para(encabeza)
+            self._lineas_por_hoja = (
+                LINEAS_POR_HOJA_PROMO if banner_promo else LINEAS_POR_HOJA_NORMAL
+            )
+            if banner_promo:
+                x1, y1, x2, y2 = BANNER_SORTEO_COORDS
+                impre.AgregarCampo(
+                    "BannerSorteo", "I", x1, y1, x2, y2,
+                    None, 0, False, False, False,
+                    0, 0xFFFFFF, "L", banner_promo, BANNER_SORTEO_PRIORIDAD,
+                )
             impre.CrearPlantilla()
             self.encabezado_comprobante(impre, encabeza)
             self.detalle_comprobante(impre)
@@ -297,7 +383,7 @@ class ImpresionComprobantesController(QThread):
                     )
                 lineas.append(item_linea)
 
-        lineas_por_hoja = 35
+        lineas_por_hoja = self._lineas_por_hoja or LINEAS_POR_HOJA_NORMAL
         if not lineas:
             self._detalle_paginas = [[]]
         else:
@@ -402,6 +488,41 @@ class ImpresionComprobantesController(QThread):
                 "datos_ley_27743",
                 f"IVA Contenido: ${round(self.totales['iva_contenido'], 2)}",
             )
+
+    def _banner_promo_para(self, encabeza):
+        """Ruta del banner si la factura lleva la tira del sorteo, si no "".
+
+        Solo empresa 1 y comprobantes emitidos en el rango de la promo.
+        Nunca levanta excepción: ante cualquier duda, factura sin banner.
+        """
+        try:
+            empresa_codigo = getattr(getattr(encabeza, "empresa", None), "codigo", None)
+            desde = (
+                ParamSist.ObtenerParametro("PROMO_SORTEO_DESDE")
+                or PROMO_SORTEO_DESDE_DEFAULT
+            )
+            hasta = (
+                ParamSist.ObtenerParametro("PROMO_SORTEO_HASTA")
+                or PROMO_SORTEO_HASTA_DEFAULT
+            )
+            if not _promo_sorteo_aplica(
+                empresa_codigo, encabeza.fechacbte, desde, hasta
+            ):
+                return ""
+            banner = _ruta_banner_sorteo()
+            if not banner:
+                logging.warning(
+                    "Promo sorteo activa (empresa %s, fecha %s) pero no existe "
+                    "%s en plantillas/",
+                    empresa_codigo,
+                    encabeza.fechacbte,
+                    BANNER_SORTEO_ARCHIVO,
+                )
+                return ""
+            return banner
+        except Exception:
+            logging.exception("No se pudo evaluar promo de sorteo")
+            return ""
 
     def envia_correo(self, cArchivoPDF, encabeza, destinatarios=None):
         from controladores.EnvioEmailsPendientes import encolar_email

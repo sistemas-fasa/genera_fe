@@ -81,13 +81,24 @@ class TestUltimoComprobanteNormaliza(unittest.TestCase):
         from controladores.FE import FEv1
 
         fuente = inspect.getsource(FEv1.UltimoComprobante)
-        # Debe decodificar bytes antes de asignar a Cuit.
-        self.assertIn("decode", fuente, "UltimoComprobante ya no decodifica bytes")
+        # Debe normalizar cuit_emisor (bytes -> str) antes de asignar a Cuit,
+        # ya sea con decode inline o via los helpers centrales.
+        self.assertTrue(
+            "decode" in fuente
+            or "_normalizar_cuit" in fuente
+            or "_cuit_para_afip" in fuente,
+            "UltimoComprobante ya no normaliza bytes a str",
+        )
         ws, capturados = self._instancia(cuit_emisor)
-        cuit = ws.cuit_emisor
-        if isinstance(cuit, bytes):
-            cuit = cuit.decode("ascii", errors="ignore")
-        ws.Cuit = str(cuit).strip()
+        from unittest.mock import patch
+
+        from controladores import FE as fe_mod
+        from controladores.FE import _cuit_para_afip
+
+        # En estos tests el ini local dice homo=S: forzar produccion para que
+        # el helper no dependa del entorno del dev.
+        with patch.object(fe_mod, "LeerIni", return_value="N"):
+            ws.Cuit = _cuit_para_afip(ws.cuit_emisor)
         ws.CompUltimoAutorizado(tipo_cbte=1, punto_vta=19)
         return capturados["cuit"]
 
@@ -106,6 +117,46 @@ class TestUltimoComprobanteNormaliza(unittest.TestCase):
     def test_acepta_cuit_con_espacios(self):
         resultado = self._cuit_normalizado(("  " + CUIT_EMISOR + "  ").encode())
         self.assertEqual(resultado, CUIT_EMISOR)
+
+
+class TestGuardHomoProd(unittest.TestCase):
+    """El CUIT de homologacion no debe llegar a ARCA productiva."""
+
+    def _cuit_para_afip_con_homo(self, cuit, homo):
+        from unittest.mock import patch
+
+        from controladores import FE as fe_mod
+
+        with patch.object(fe_mod, "LeerIni", return_value=homo):
+            return fe_mod._cuit_para_afip(cuit)
+
+    def test_homo_acepta_cuit_staging(self):
+        from controladores.FE import _cuit_para_afip  # noqa: F401
+
+        self.assertEqual(
+            self._cuit_para_afip_con_homo("20233472035", "S"), "20233472035"
+        )
+
+    def test_prod_rechaza_cuit_staging(self):
+        with self.assertRaisesRegex(RuntimeError, "homologaci"):
+            self._cuit_para_afip_con_homo("20233472035", "N")
+
+    def test_prod_rechaza_cuit_staging_en_bytes(self):
+        with self.assertRaises(RuntimeError):
+            self._cuit_para_afip_con_homo(b"20233472035", "N")
+
+    def test_prod_acepta_cuit_real(self):
+        self.assertEqual(
+            self._cuit_para_afip_con_homo(CUIT_EMISOR, "N"), CUIT_EMISOR
+        )
+
+    def test_ta_homo_se_detecta(self):
+        from controladores.FE import _ta_es_homologacion
+
+        self.assertTrue(_ta_es_homologacion("CN=wsaahomo, O=AFIP"))
+        self.assertFalse(_ta_es_homologacion("CN=wsaa, O=AFIP"))
+        self.assertFalse(_ta_es_homologacion(""))
+        self.assertFalse(_ta_es_homologacion(None))
 
 
 if __name__ == "__main__":

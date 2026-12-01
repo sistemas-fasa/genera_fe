@@ -42,6 +42,45 @@ def _afip_timeout():
     return LeerTimeoutAFIP()
 
 
+def _normalizar_cuit(valor):
+    """CUIT para FEAuthRequest: siempre str de digitos, nunca bytes.
+
+    Main.CreaFE y otros callers asignan cuit_emisor como bytes
+    (d.empresa.cuit.encode('ascii')) y pysimplesoap lo serializa como
+    <Cuit>b'...'</Cuit>, que ARCA rechaza con System.FormatException
+    (ParseInt64) en CompUltimoAutorizado. Centralizar aca evita
+    repetir el decode en cada metodo.
+    """
+    if isinstance(valor, (bytes, bytearray)):
+        valor = bytes(valor).decode("ascii", errors="ignore")
+    return str(valor or "").strip()
+
+
+# CUITs que solo existen en homologacion. Si alguno llega a produccion
+# (homo=N) ARCA lo rechaza; mejor frenar con mensaje claro que comer un
+# SoapFault críptico.
+CUITS_SOLO_HOMOLOGACION = frozenset({"20233472035"})
+
+
+def _cuit_para_afip(valor):
+    """Normaliza el CUIT y valida que no sea de homologacion en produccion."""
+    cuit = _normalizar_cuit(valor)
+    if cuit and LeerIni(clave="homo") != "S" and cuit in CUITS_SOLO_HOMOLOGACION:
+        raise RuntimeError(
+            "CUIT {} es de homologación y el sistema está en producción "
+            "(homo=N). Revisar fe.empresas.cuit de la empresa emisora: "
+            "tiene que ser el CUIT real, no el de staging. No se llama a ARCA.".format(
+                cuit
+            )
+        )
+    return cuit
+
+
+def _ta_es_homologacion(ta):
+    """True si el ticket fue emitido por el WSAA de homologacion."""
+    return "wsaahomo" in str(ta or "").lower()
+
+
 def _fecha_respuesta_wsfe(xml_respuesta):
     if not xml_respuesta:
         return "no informada"
@@ -98,10 +137,8 @@ class FEv1(WSFEv1):
         # Int64.Parse y responde:
         #   System.FormatException: Input string was not in a correct format
         # via CompUltimoAutorizado, lo que corta la emision del comprobante.
-        cuit = self.cuit_emisor
-        if isinstance(cuit, bytes):
-            cuit = cuit.decode("ascii", errors="ignore")
-        self.Cuit = str(cuit).strip()
+        cuit = _cuit_para_afip(self.cuit_emisor)
+        self.Cuit = cuit
         logging.debug(
             "Calling CompUltimoAutorizado con tipo_cbte={}, punto_vta={}, cuit={}".format(
                 tipo, ptovta, self.Cuit
@@ -140,7 +177,7 @@ class FEv1(WSFEv1):
             service = "wsfe"
         wsaa = WSAA()
         archivo = ubicacion_sistema() + service + "-" + str(self.empresa) + "-ta.xml"
-        logging.error("archivo a generar {}".format(archivo))
+        logging.debug("archivo a generar {}".format(archivo))
         try:
             file = open(archivo, "r")
             ta = file.read()
@@ -156,7 +193,18 @@ class FEv1(WSFEv1):
             solicitar = wsaa.Expirado(
                 expiracion
             )  # si el ticket esta vencido se solicita uno nuevo
-            logging.error("Fecha expiracion de ticket acceso {}".format(expiracion))
+            logging.debug("Fecha expiracion de ticket acceso {}".format(expiracion))
+            # El TA en disco puede ser de otro entorno (ej. se copió el
+            # wsfe-*-ta.xml de homologación a producción): reutilizarlo
+            # manda un ticket de wsaahomo contra ARCA productiva y viceversa.
+            if not solicitar and _ta_es_homologacion(ta) != (
+                LeerIni(clave="homo") == "S"
+            ):
+                logging.warning(
+                    "Ticket de acceso en disco de otro entorno "
+                    "(homologación/producción); se solicita uno nuevo"
+                )
+                solicitar = True
 
         if solicitar:
             # Generar un Ticket de Requerimiento de Acceso(TRA)
@@ -223,10 +271,10 @@ class FEv1(WSFEv1):
         if LeerIni(clave="homo") == "S":
             wscdc.Conectar("")
         else:
-            wscdc.Conectar("", wsdl=self.WSDL)
+            wscdc.Conectar("", wsdl=LeerIni(clave="url_prod", key="WSCDC"))
         ta = self.Autenticar(service="wscdc")
         wscdc.SetTicketAcceso(ta_string=ta)
-        wscdc.SetParametros(cuit=self.cuit_emisor, token=self.Token, sign=self.Sign)
+        wscdc.SetParametros(cuit=_cuit_para_afip(self.cuit_emisor), token=self.Token, sign=self.Sign)
         ok = wscdc.ConstatarComprobante(
             cbte_modo,
             cuit_emisor,
@@ -270,7 +318,7 @@ class FEv1(WSFEv1):
 
         ta = self.Autenticar()
         self.SetTicketAcceso(ta_string=ta)
-        self.Cuit = self.cuit_emisor
+        self.Cuit = _cuit_para_afip(self.cuit_emisor)
         # consulto CAEA ya solicitado
         CAEA = self.CAEAConsultar(periodo, orden)
 
@@ -311,7 +359,7 @@ class FEv1(WSFEv1):
             raise RuntimeError(self.Excepcion)
         ta = self.Autenticar()
         self.SetTicketAcceso(ta_string=ta)
-        self.Cuit = self.cuit_emisor
+        self.Cuit = _cuit_para_afip(self.cuit_emisor)
         self.CAEASinMovimientoInformar(ptovta, caea)
         # pyafipws no lanza cuando ARCA rechaza el aviso: deja el resultado en
         # self.Resultado y el motivo en self.ErrMsg. Sin esta guarda el
